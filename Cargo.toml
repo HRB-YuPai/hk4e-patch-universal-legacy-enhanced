@@ -31,6 +31,9 @@ url = "2.5.7"
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 tracing-appender = "0.2"
+base64 = "0.22"
+rsa = { version = "0.9", features = ["pem"] }
+minreq = { version = "2.13", features = ["https-rustls"] }
 
 [build-dependencies]
 cc = "1.0.90"
@@ -40,3 +43,8 @@ strip = true      # Automatically strip symbols from the binary.
 lto = true        # Link-time optimization.
 opt-level = 3     # Optimization level 3.
 codegen-units = 1 # Maximum size reduction optimizations.
+
+[profile.release-debug]
+inherits = "release"
+strip = false
+debug = 2

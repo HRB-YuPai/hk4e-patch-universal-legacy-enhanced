@@ -1,0 +1,92 @@
+# hk4e patch runtime configuration example
+#
+# File name priority:
+# 1) winhttp_gi_patch_config.txt
+# 2) gi_winhttp_patch_config.txt (legacy fallback)
+#
+# All fields below are optional.
+# If this file is absent, patch still runs with built-in defaults:
+# - proxy disabled
+# - sdk_public_key / gc_public_key use built-in xml
+# - server_public_key uses built-in bin
+# - log level defaults to debug
+
+# -----------------------------------------------------------------------------
+# 1) Logging
+# -----------------------------------------------------------------------------
+# Supported: trace | debug | info | warn | error
+# Default: debug
+#
+# Priority:
+# - HK4E_LOG_LEVEL environment variable overrides this field
+# - then log_level in this file
+# - then default debug
+log_level=debug
+
+# -----------------------------------------------------------------------------
+# 2) Proxy endpoints (all optional)
+# -----------------------------------------------------------------------------
+# redirect: base URL for both dispatch and sdk
+# dispatch/sdk: override redirect for each target
+#
+# If redirect/dispatch/sdk are all missing or empty => built-in proxy disabled
+#
+# Examples:
+# redirect=10.0.0.223:7888
+# redirect=http://10.0.0.223:7888
+# dispatch=http://10.0.0.223:28000
+# sdk=https://10.0.0.223:28443
+
+# Minimal common case: only redirect
+redirect=
+
+# Optional overrides
+dispatch=
+sdk=
+
+# -----------------------------------------------------------------------------
+# 3) Key sources (all optional, with fallback)
+# -----------------------------------------------------------------------------
+# sdk_public_key, gc_public_key, server_public_key support:
+# - inline XML/PEM/DER/base64-DER text
+# - @relative_or_absolute_path
+# - file://... (optional)
+# - http(s)://...
+# - plain path text (if file exists)
+#
+# File extension is ignored (.pem/.xml/.txt/no-extension all acceptable).
+# Content is detected by parser.
+#
+# Fallback behavior:
+# - Missing or empty sdk_public_key/gc_public_key => built-in xml fallback
+# - Missing or empty server_public_key => built-in bin fallback
+# - Path/URL source missing or invalid => log warning + fallback
+# - Inline content invalid => treated as explicit bad value and may fail parsing
+
+# Examples: use local files
+# sdk_public_key=@keys\sdk_public_key.txt
+# gc_public_key=@keys\gc_public_key
+# server_public_key=@keys\server_public_key.bin
+
+# Examples: mixed sources
+# sdk_public_key=https://example.com/keys/sdk_pub.pem
+# gc_public_key=H:\keys\gc_public_key.xml
+# equivalent optional form: gc_public_key=file:///H:/keys/gc_public_key.xml
+# server_public_key=https://example.com/keys/server_public_key.der
+
+# Leave empty to force built-in fallback
+sdk_public_key=
+gc_public_key=
+server_public_key=
+
+# -----------------------------------------------------------------------------
+# 4) Quick presets
+# -----------------------------------------------------------------------------
+# A) Fully built-in mode (no proxy, all built-in keys)
+#    Keep redirect/dispatch/sdk/sdk_public_key/gc_public_key/server_public_key empty.
+#
+# B) Proxy-only mode (keys still built-in)
+#    Set redirect (or dispatch/sdk), leave all key fields empty.
+#
+# C) Custom-key mode
+#    Set sdk_public_key/gc_public_key/server_public_key to path/url/inline data.

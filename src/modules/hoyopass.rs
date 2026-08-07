@@ -1,12 +1,12 @@
 use super::{MhyContext, MhyModule, ModuleType};
-use anyhow::Result;
+use anyhow::{anyhow, Result};
 use ilhook::x64::Registers;
 use crate::util;
 use std::sync::atomic::{AtomicUsize, AtomicBool, Ordering};
 use std::sync::OnceLock;
 use windows::core::s;
 use windows::Win32::Networking::WinHttp::WINHTTP_FLAG_SECURE;
-use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use crate::config::ENDPOINTS;
 use crate::version::GameVersion;
 
@@ -18,10 +18,20 @@ static BACKGROUND_THREAD_RUNNING: AtomicBool = AtomicBool::new(false);
 static HOST: OnceLock<Vec<u16>> = OnceLock::new();
 /* patch for login done by pmagixc (https://github.com/pmagixc/hk4e-patch-universal/commit/9cf28499e50e9831566ca95487f79e40d22156da) */
 impl MhyModule for MhyContext<HoYoPass> {
-    unsafe fn init(&mut self, version: GameVersion) -> Result<()> {
-        let winhttp = GetModuleHandleA(s!("winhttp.dll"))?;
-        let connect = GetProcAddress(winhttp, s!("WinHttpConnect")).unwrap() as usize;
-        let openrequest = GetProcAddress(winhttp, s!("WinHttpOpenRequest")).unwrap() as usize;
+    unsafe fn init(&mut self, _version: GameVersion) -> Result<()> {
+        // Always resolve hooks from the real system WinHTTP DLL. Our proxy DLL may not
+        // export every symbol, so resolving from the proxy can return None and panic.
+        let winhttp = LoadLibraryW(&windows::core::HSTRING::from(
+            "C:\\Windows\\System32\\winhttp.dll",
+        ))
+        .map_err(|e| anyhow!("Failed to load system winhttp.dll: {e}"))?;
+
+        let connect = GetProcAddress(winhttp, s!("WinHttpConnect"))
+            .ok_or_else(|| anyhow!("Failed to resolve WinHttpConnect in system winhttp.dll"))?
+            as usize;
+        let openrequest = GetProcAddress(winhttp, s!("WinHttpOpenRequest"))
+            .ok_or_else(|| anyhow!("Failed to resolve WinHttpOpenRequest in system winhttp.dll"))?
+            as usize;
 
         self.interceptor.attach(connect, on_connect);
         self.interceptor.attach(openrequest, on_open_request);

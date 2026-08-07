@@ -1,6 +1,7 @@
 use std::ffi::CString;
 
 use crate::marshal;
+use crate::config::CONFIG;
 
 use super::{MhyContext, MhyModule, ModuleType};
 use anyhow::Result;
@@ -45,15 +46,51 @@ const SECURITY_GET_PUBLIC_RSA_KEY: &str = "48 8B 05 A1 ?? ?? ?? C3 CC CC CC CC C
 // 48 8B 05 A1 ?? ?? ?? C3 CC CC CC CC CC CC CC CC 40 53 48 83 EC 20 48 8B D9 48 8B 0D A0 ?? ?? ?? 83 B9 E0 00 00 00 00 75 05 E8 ?? ?? ?? ?? 48 8B 05 8B ?? ?? ?? 48 8B 90 B8 00 00 00 48 8B 4A 28 48 85 C9 0F 85 A5 00 00 00 48 8B 05 60 ?? ?? ?? 48 8B 80 B8 00 00 00 48 8B 48 10 48 85 C9 75 1D
 
 //const SDK_UTIL_RSA_ENCRYPT: &str = "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 48 8B F9 48 8B F2 48 8B 0D 24 59 31 04 E8 3F D7 09 FB 33 D2 48 8B C8 48 8B D8 E8 B2 9E 76 FF 48 85 DB 0F 84 82 00 00 00 4C 8B 0B 48 8B D7 48 8B CB 4D 8B 81 B8 01 00 00 41 FF 91 B0 01 00 00 33 C9";
-const KEY_SIZE: usize = 268;
 static SERVER_PUBLIC_KEY: &[u8] = include_bytes!("../../server_public_key.bin");
-static SDK_PUBLIC_KEY: &str = include_str!("../../sdk_public_key.xml");
-static GC_PUBLIC_KEY: &str = include_str!("../../gc_public_key.xml");
+
+// OLD LOGIC KEPT FOR REFERENCE ONLY (disabled by request):
+// ---------------------------------------------------------
+// static SDK_PUBLIC_KEY: &str = include_str!("../../sdk_public_key.xml");
+// static GC_PUBLIC_KEY: &str = include_str!("../../gc_public_key.xml");
+
+fn runtime_sdk_public_key_cstring() -> Option<CString> {
+    // Runtime keys are loaded once from gi_winhttp_patch_config.txt during startup.
+    // If this returns None, startup validation likely did not run successfully.
+    unsafe {
+        CONFIG
+            .sdkPublicKey
+            .as_ref()
+            .and_then(|key| CString::new(key.as_str()).ok())
+    }
+}
+
+fn runtime_gc_public_key_cstring() -> Option<CString> {
+    // Runtime keys are loaded once from gi_winhttp_patch_config.txt during startup.
+    // If this returns None, startup validation likely did not run successfully.
+    unsafe {
+        CONFIG
+            .gcPublicKey
+            .as_ref()
+            .and_then(|key| CString::new(key.as_str()).ok())
+    }
+}
+
+fn runtime_server_public_key_bytes() -> &'static [u8] {
+    // server_public_key is optional in config. If absent, keep built-in fallback.
+    unsafe {
+        CONFIG
+            .serverPublicKey
+            .as_ref()
+            .map(|key| key.as_slice())
+            .unwrap_or(SERVER_PUBLIC_KEY)
+    }
+}
 
 pub struct Security;
 
 impl MhyModule for MhyContext<Security> {
     unsafe fn init(&mut self, version: GameVersion) -> Result<()> {
+        println!("Security module init start (assembly: {})", self.assembly_name);
 
         /*let mhyrsa_perform_crypto_action = util::pattern_scan_code(self.assembly_name, MHYRSA_PERFORM_CRYPTO_ACTION);
         if let Some(addr) = mhyrsa_perform_crypto_action {
@@ -146,6 +183,8 @@ impl MhyModule for MhyContext<Security> {
             println!("Failed to find sdk_util_rsa_encrypt");
         }
 
+        println!("Security module init end");
+
         Ok(())
     }
 
@@ -174,13 +213,22 @@ unsafe extern "win64" fn on_mhy_rsa(reg: *mut Registers, _: usize) {
     println!("key: {:X}", *((*reg).r12 as *const u64));
     println!("len: {:X}", (*reg).r8 -3);
 
-    if ((*reg).r8 as usize) - 3 == KEY_SIZE {
+    let replacement = runtime_server_public_key_bytes();
+    let target_len = ((*reg).r8 as usize).saturating_sub(3);
+
+    if target_len == replacement.len() {
         println!("[*] key replaced");
 
         std::ptr::copy_nonoverlapping(
-            SERVER_PUBLIC_KEY.as_ptr(),
+            replacement.as_ptr(),
             (*reg).r12 as *mut u8,
-            SERVER_PUBLIC_KEY.len(),
+            replacement.len(),
+        );
+    } else {
+        println!(
+            "[!] server_public_key length mismatch, expected {}, got {}; keeping original key",
+            target_len,
+            replacement.len()
         );
     }
 }
@@ -193,8 +241,11 @@ unsafe extern "win64" fn on_sdk_util_rsa_encrypt(reg: *mut Registers, _: usize) 
     let slice = std::slice::from_raw_parts(str_ptr, (str_length * 2) as usize);
     let key = String::from_utf16le(slice).unwrap();
     println!("[*] SDK RSA: previous key {key}");*/
-    (*reg).rcx =
-        marshal::ptr_to_string_ansi(CString::new(SDK_PUBLIC_KEY).unwrap().as_c_str()) as u64;
+    if let Some(key) = runtime_sdk_public_key_cstring() {
+        (*reg).rcx = marshal::ptr_to_string_ansi(key.as_c_str()) as u64;
+    } else {
+        println!("[!] sdk_public_key is not available at runtime; keeping original key");
+    }
 
     /*let str_length = *((*reg).rcx.wrapping_add(16) as *const u32);
     let str_ptr = (*reg).rcx.wrapping_add(20) as *const u8;
@@ -211,8 +262,11 @@ unsafe extern "win64" fn on_rsa_util_rsa_encrypt(reg: *mut Registers, _: usize) 
     let slice = std::slice::from_raw_parts(str_ptr, (str_length * 2) as usize);
     let key = String::from_utf16le(slice).unwrap();
     println!("[*] SDK RSA: previous key {key}");*/
-    (*reg).rcx =
-        marshal::ptr_to_string_ansi(CString::new(GC_PUBLIC_KEY).unwrap().as_c_str()) as u64;
+    if let Some(key) = runtime_gc_public_key_cstring() {
+        (*reg).rcx = marshal::ptr_to_string_ansi(key.as_c_str()) as u64;
+    } else {
+        println!("[!] gc_public_key is not available at runtime; keeping original key");
+    }
 
     /*let str_length = *((*reg).rcx.wrapping_add(16) as *const u32);
     let str_ptr = (*reg).rcx.wrapping_add(20) as *const u8;
@@ -230,8 +284,11 @@ unsafe extern "win64" fn on_security_get_public_rsa_key(reg: *mut Registers, _: 
     let slice = std::slice::from_raw_parts(str_ptr, (str_length * 2) as usize);
     let key = String::from_utf16le(slice).unwrap();
     println!("[*] gc RSA: previous key {key}");
-    (*reg).rcx =
-        marshal::ptr_to_string_ansi(CString::new(GC_PUBLIC_KEY).unwrap().as_c_str()) as u64;
+    if let Some(key) = runtime_gc_public_key_cstring() {
+        (*reg).rcx = marshal::ptr_to_string_ansi(key.as_c_str()) as u64;
+    } else {
+        println!("[!] gc_public_key is not available at runtime; keeping original key");
+    }
 
     let str_length = *((*reg).rcx.wrapping_add(16) as *const u32);
     let str_ptr = (*reg).rcx.wrapping_add(20) as *const u8;

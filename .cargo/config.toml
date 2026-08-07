@@ -1,0 +1,7 @@
+# Project-local Cargo config for GNU Windows target.
+# This removes the need to export linker/ar vars every build.
+
+[target.x86_64-pc-windows-gnu]
+linker = "C:/Users/Pai_R/AppData/Local/msys64/ucrt64/bin/x86_64-w64-mingw32-gcc.exe"
+ar = "C:/Users/Pai_R/AppData/Local/msys64/ucrt64/bin/x86_64-w64-mingw32-ar.exe"
+rustflags = ["-C", "dlltool=C:/Users/Pai_R/AppData/Local/msys64/ucrt64/bin/dlltool.exe"]

@@ -71,13 +71,18 @@ pub fn is_wine() -> bool {
 
 pub unsafe fn pattern_scan_code(module: &str, pattern: &str) -> Option<*mut u8> {
     let w_module_name = wide_str(module);
-    
-    let module_handle = match GetModuleHandleW(PCWSTR::from_raw(w_module_name.as_ptr())) {
-        Ok(module) => Some(module.0 as usize),
-        Err(_) => panic!("Failed to get module handle"),
+
+    let module_handle_addr = match GetModuleHandleW(PCWSTR::from_raw(w_module_name.as_ptr())) {
+        Ok(module_handle) => module_handle.0 as usize,
+        Err(error) => {
+            println!(
+                "pattern_scan_code: failed to get module handle for {}: {}",
+                module, error
+            );
+            return None;
+        }
     };
-    
-    let module_handle_addr = module_handle.unwrap();
+
     let mod_base = module_handle_addr as *const u8;
     let dos_header = unsafe { &*(mod_base as *const IMAGE_DOS_HEADER) };
     let nt_headers = unsafe { &*((mod_base.offset(dos_header.e_lfanew as isize)) as *const IMAGE_NT_HEADERS) };
@@ -87,7 +92,16 @@ pub unsafe fn pattern_scan_code(module: &str, pattern: &str) -> Option<*mut u8> 
     let text_slice: &[u8] = unsafe { slice::from_raw_parts(text_section_offset, size_of_text) };
     let mut cursor = Cursor::new(text_slice);
      
-    let loc = scan_first_match(&mut cursor, pattern.replace("??", "?").as_str()).unwrap();
+    let loc = match scan_first_match(&mut cursor, pattern.replace("??", "?").as_str()) {
+        Ok(found) => found,
+        Err(error) => {
+            println!(
+                "pattern_scan_code: failed to scan pattern in {}: {}",
+                module, error
+            );
+            return None;
+        }
+    };
     match loc {
         None => None,
         Some(loc) => Some((text_section_offset.wrapping_add(loc)) as *mut u8),
@@ -96,13 +110,18 @@ pub unsafe fn pattern_scan_code(module: &str, pattern: &str) -> Option<*mut u8> 
 
 pub unsafe fn pattern_scan_il2cpp(module: &str, pattern: &str) -> Option<*mut u8> {
     let w_module_name = wide_str(module);
-    
-    let module_handle = match GetModuleHandleW(PCWSTR::from_raw(w_module_name.as_ptr())) {
-        Ok(module) => Some(module.0 as usize),
-        Err(_) => panic!("Failed to get module handle"),
+
+    let module_handle_addr = match GetModuleHandleW(PCWSTR::from_raw(w_module_name.as_ptr())) {
+        Ok(module_handle) => module_handle.0 as usize,
+        Err(error) => {
+            println!(
+                "pattern_scan_il2cpp: failed to get module handle for {}: {}",
+                module, error
+            );
+            return None;
+        }
     };
-    
-    let module_handle_addr = module_handle.unwrap();
+
     let mod_base = module_handle_addr as *const u8;
     let dos_header = unsafe { &*(mod_base as *const IMAGE_DOS_HEADER) };
     let nt_headers = unsafe { &*((mod_base.offset(dos_header.e_lfanew as isize)) as *const IMAGE_NT_HEADERS) };
@@ -129,7 +148,16 @@ pub unsafe fn pattern_scan_il2cpp(module: &str, pattern: &str) -> Option<*mut u8
     let il2cpp_slice: &[u8] = unsafe { slice::from_raw_parts(il2cpp_base, il2cpp_size) };
     let mut cursor = Cursor::new(il2cpp_slice);
      
-    let loc = scan_first_match(&mut cursor, pattern.replace("??", "?").as_str()).unwrap();
+    let loc = match scan_first_match(&mut cursor, pattern.replace("??", "?").as_str()) {
+        Ok(found) => found,
+        Err(error) => {
+            println!(
+                "pattern_scan_il2cpp: failed to scan pattern in {}: {}",
+                module, error
+            );
+            return None;
+        }
+    };
 
     match loc {
         None => None,

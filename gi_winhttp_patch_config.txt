@@ -1,0 +1,34 @@
+# hk4e patch runtime configuration
+# Current config file name: winhttp_gi_patch_config.txt
+# Legacy name still accepted: gi_winhttp_patch_config.txt
+#
+# Proxy fields are optional:
+# - If redirect/dispatch/sdk are all missing or empty, built-in proxy is disabled.
+# - redirect is used as base value for dispatch and sdk.
+# - dispatch/sdk override redirect for their own targets.
+# - The three keys can be omitted completely when not needed.
+#
+# URL format examples:
+# redirect=10.0.0.223:7888
+# redirect=http://10.0.0.223:7888
+
+# redirect=
+# dispatch=
+# sdk=
+
+# Key fields:
+# sdk_public_key and gc_public_key support built-in fallback when missing or empty.
+# server_public_key supports built-in fallback when missing or empty.
+# If you provide a value explicitly, it must be valid.
+# Supported explicit sources:
+# 1) inline RSAKeyValue XML
+# 2) inline PEM/DER/base64 DER
+# 3) @relative_or_absolute_path
+# 4) http(s)://... or file://...
+# Invalid explicit key values abort initialization.
+sdk_public_key=@keys\sdk_public_key.pem
+gc_public_key=@keys\gc_public_key.pem
+
+# Optional server key override. If not provided, built-in server_public_key.bin is used.
+# Supports inline, @path, http(s), or file:// just like above.
+# server_public_key=@keys\server_public_key.bin

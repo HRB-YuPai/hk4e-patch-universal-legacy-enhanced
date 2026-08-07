@@ -1,24 +1,23 @@
-#![feature(str_from_utf16_endian)]
-
 use std::{fmt, sync::RwLock, thread};
 
 use crate::arguments::parse_parameters;
 use crate::config::CONFIG;
-use clap::Parser;
 use lazy_static::lazy_static;
 use modules::{CcpBlocker, Misc};
 use std::ffi::CStr;
 use std::thread::sleep;
 use std::time::Duration;
 use std::{
-    io::{Read, Seek},
-    path::Path,
+    path::{Path, PathBuf},
 };
 use windows::core::s;
+use windows::Win32::Foundation::BOOL;
+use windows::Win32::Networking::WinHttp::WINHTTP_CURRENT_USER_IE_PROXY_CONFIG;
 use windows::Win32::System::Console;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress, LoadLibraryW};
 use windows::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
 use windows::Win32::{Foundation::HINSTANCE, System::LibraryLoader::GetModuleFileNameA};
+use std::sync::OnceLock;
 
 mod interceptor;
 mod marshal;
@@ -36,15 +35,73 @@ use crate::logging::{setup_logging};
 
 const UA_DLL_NAME: &str = "UserAssembly.dll";
 
+// UnityPlayer imports this WinHTTP symbol directly from winhttp.dll during process load.
+// Because this project builds a proxy winhttp.dll, we must export this symbol and forward
+// it to the real system winhttp.dll, otherwise the game fails before our logic starts.
+type WinHttpGetIEProxyConfigForCurrentUserFn = unsafe extern "system" fn(
+    *mut WINHTTP_CURRENT_USER_IE_PROXY_CONFIG,
+) -> BOOL;
+
+static REAL_WINHTTP_GET_IE_PROXY_CONFIG: OnceLock<Option<WinHttpGetIEProxyConfigForCurrentUserFn>> =
+    OnceLock::new();
+
+unsafe fn resolve_real_winhttp_get_ie_proxy_config(
+) -> Option<WinHttpGetIEProxyConfigForCurrentUserFn> {
+    let func = REAL_WINHTTP_GET_IE_PROXY_CONFIG.get_or_init(|| {
+        // Always load from System32 to avoid accidentally resolving back to the proxy DLL.
+        let module = unsafe {
+            LoadLibraryW(&windows::core::HSTRING::from(
+                "C:\\Windows\\System32\\winhttp.dll",
+            ))
+        }
+        .ok()?;
+
+        let proc = unsafe { GetProcAddress(module, s!("WinHttpGetIEProxyConfigForCurrentUser")) }?;
+
+        Some(unsafe { std::mem::transmute(proc) })
+    });
+
+    *func
+}
+
+#[no_mangle]
+#[allow(non_snake_case)]
+pub unsafe extern "system" fn WinHttpGetIEProxyConfigForCurrentUser(
+    pProxyConfig: *mut WINHTTP_CURRENT_USER_IE_PROXY_CONFIG,
+) -> BOOL {
+    if let Some(real_fn) = unsafe { resolve_real_winhttp_get_ie_proxy_config() } {
+        return unsafe { real_fn(pProxyConfig) };
+    }
+
+    // Fail gracefully if forwarding cannot be resolved.
+    BOOL(0)
+}
+
 unsafe fn initConsole(){
     match Console::AllocConsole() {
-        Err(error) => println!("Failed to initialize console: {}", error),
+        Err(error) => {
+            if error.code().0 == 0x80070005u32 as i32 {
+                println!("Console already unavailable/attached (0x80070005), continuing without allocating a new console.");
+            } else {
+                println!("Failed to initialize console: {}", error);
+            }
+        }
         value => return
     }
 }
 
 fn print_header(region: REGION, version: GameVersion){
     println!("Legacy Genshin Impact encryption patch\nMade by hartie95\nOriginally by xeondev\ngame version: {version}");
+}
+
+unsafe fn get_patch_dll_directory() -> Option<PathBuf> {
+    // Resolve the loaded patch DLL module path directly, so checks do not depend on CWD.
+    let patch_module = GetModuleHandleA(s!("winhttp.dll")).ok()?;
+    let mut buffer = [0u8; 260];
+    GetModuleFileNameA(patch_module, &mut buffer);
+
+    let dll_path = CStr::from_ptr(buffer.as_ptr() as *const i8).to_str().ok()?;
+    Path::new(dll_path).parent().map(|p| p.to_path_buf())
 }
 
 unsafe fn getRegionByExe() -> REGION{
@@ -107,7 +164,40 @@ impl std::fmt::Display for REGION {
 unsafe fn thread_func(region: REGION, version: GameVersion) {
     initConsole();
     print_header(region, version);
-    parse_parameters();
+
+    // Validate required files against the directory where the compiled patch DLL is located.
+    let patch_dir = match get_patch_dll_directory() {
+        Some(path) => path,
+        None => {
+            println!("Failed to resolve patch DLL directory.");
+            println!("Initialization aborted before module setup.");
+            return;
+        }
+    };
+
+    let has_os_exe = patch_dir.join("GenshinImpact.exe").exists();
+    let has_cn_exe = patch_dir.join("YuanShen.exe").exists();
+    if !has_os_exe && !has_cn_exe {
+        println!(
+            "Missing game executable in DLL directory: expected GenshinImpact.exe or YuanShen.exe in {}",
+            patch_dir.display()
+        );
+        println!("Initialization aborted because game executable was not found.");
+        return;
+    }
+
+    // OLD LOGIC KEPT FOR REFERENCE ONLY (disabled by request):
+    // ---------------------------------------------------------
+    // parse_parameters();
+
+    // New behavior: load all runtime settings from gi_winhttp_patch_config.txt.
+    // If loading or validation fails, abort initialization immediately.
+    if let Err(error) = parse_parameters(patch_dir.as_path()) {
+        println!("Failed to load patch config: {error}");
+        println!("Initialization aborted due to invalid or missing configuration.");
+        return;
+    }
+
     setup_logging();
 
     let mut module_manager = MODULE_MANAGER.write().unwrap();
@@ -151,7 +241,9 @@ unsafe fn thread_func(region: REGION, version: GameVersion) {
 
     let assembly_name = if version.has_ua() {UA_DLL_NAME} else {exe_name};
 
-    let _ = module_manager.enable(MhyContext::<Security>::new(assembly_name), version);
+    if let Err(e) = module_manager.enable(MhyContext::<Security>::new(assembly_name), version) {
+        println!("Error initializing security module: {}", e);
+    }
 
     marshal::find();
 
